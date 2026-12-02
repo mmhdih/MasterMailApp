@@ -47,6 +47,8 @@ def build_router(svc: Service) -> Router:
     r.add("GET", "/api/state", lambda q, b: svc.state())
     r.add("POST", "/api/settings", lambda q, b: svc.update_settings(j(b)))
     r.add("POST", "/api/smtp/test", lambda q, b: svc.test_smtp())
+    r.add("POST", "/api/signature-image", lambda q, b: svc.set_signature_image(j(b).get("file_id", "")))
+    r.add("DELETE", "/api/signature-image", lambda q, b: svc.remove_signature_image())
     r.add("POST", "/api/file/inspect", lambda q, b: svc.inspect_file(j(b)))
     r.add("POST", "/api/file/docx", lambda q, b: svc.import_docx(j(b).get("file_id", "")))
     r.add("POST", "/api/ids/parse", lambda q, b: __import__("mastermail.ids", fromlist=["x"]).parse_ids(j(b).get("text", "")).to_dict())
@@ -165,6 +167,11 @@ class AppServer:
                     return self._upload(query)
                 if path == "/api/download":
                     return self._download(query)
+                if path == "/api/signature-image" and method == "GET":
+                    image = server.svc.signature_image()
+                    if image is None:
+                        return self._json(404, {"error": "امضای تصویری تنظیم نشده است."})
+                    return self._send(200, image[0], image[2])
                 handler, params = server.router.match(method, path)
                 if handler is None:
                     return self._json(404, {"error": "not found"})

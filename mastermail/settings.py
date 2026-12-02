@@ -7,7 +7,7 @@ import json
 import threading
 from typing import Any
 
-from .paths import default_workspace, settings_file
+from .paths import data_dir, default_workspace, settings_file
 
 try:  # keyring talks to Windows Credential Manager / macOS Keychain / Secret Service
     import keyring  # type: ignore
@@ -44,6 +44,8 @@ DEFAULTS: dict[str, Any] = {
         "bcc_self": False,
         "html": True,
         "signature": "",
+        "signature_image": "",        # file name inside the data folder
+        "signature_image_width": 220,
     },
     "crawler": {
         "base_url": DEFAULT_BASE_URL,
@@ -221,5 +223,7 @@ class Settings:
             "keyring": self.keyring_available(),
             "has_smtp_password": bool(self.get_secret("smtp_password")),
             "has_ai_key": bool(self.get_secret("anthropic_api_key")),
+            "has_signature_image": bool(data["sending"].get("signature_image"))
+                                   and (data_dir() / data["sending"]["signature_image"]).is_file(),
         }
         return data

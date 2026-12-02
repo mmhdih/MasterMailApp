@@ -82,7 +82,10 @@ _URL_RE = re.compile(r"(https?://[^\s<]+)")
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 
 
-def text_to_html(body: str, signature: str = "") -> str:
+SIGNATURE_CID = "mastermail-signature"
+
+
+def text_to_html(body: str, signature: str = "", image_src: str = "", image_width: int = 0) -> str:
     """Plain text with blank-line paragraphs -> a clean RTL HTML email."""
     def para(block: str) -> str:
         escaped = html.escape(block)
@@ -96,8 +99,12 @@ def text_to_html(body: str, signature: str = "") -> str:
 
     blocks = [b for b in re.split(r"\n\s*\n", (body or "").strip()) if b.strip()]
     content = "".join(para(b) for b in blocks)
-    if signature.strip():
-        sig = "<br>".join(html.escape(ln) for ln in signature.strip().split("\n"))
+    if signature.strip() or image_src:
+        sig = "<br>".join(html.escape(ln) for ln in signature.strip().split("\n")) if signature.strip() else ""
+        if image_src:
+            width = f' width="{int(image_width)}"' if image_width else ""
+            sig += (f'<img src="{html.escape(image_src, quote=True)}" alt="امضا"{width} '
+                    'style="display:block;max-width:100%;height:auto;border:0;margin-top:' + ("12px" if sig else "0") + '">')
         content += f'<div style="margin-top:22px;padding-top:14px;border-top:1px solid #E5E5EA;color:#6E6E73;font-size:13px">{sig}</div>'
     return (
         '<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"></head>'
@@ -110,7 +117,9 @@ def text_to_html(body: str, signature: str = "") -> str:
 
 def build_message(*, from_addr: str, from_name: str, to_addr: str, subject: str, body: str,
                   html_body: str | None = None, attachments: list[str] | None = None,
-                  reply_to: str = "", bcc: str = "") -> EmailMessage:
+                  reply_to: str = "", bcc: str = "",
+                  inline_images: list[dict] | None = None) -> EmailMessage:
+    """inline_images: [{"data": bytes, "maintype": "image", "subtype": "png", "cid": "..."}] shown inside the HTML."""
     msg = EmailMessage()
     msg["From"] = formataddr((from_name, from_addr)) if from_name else from_addr
     msg["To"] = to_addr
@@ -124,6 +133,11 @@ def build_message(*, from_addr: str, from_name: str, to_addr: str, subject: str,
     msg.set_content(body, cte="base64")
     if html_body:
         msg.add_alternative(html_body, subtype="html", cte="base64")
+        html_part = msg.get_payload()[-1]
+        for img in inline_images or []:
+            html_part.add_related(img["data"], maintype=img["maintype"], subtype=img["subtype"],
+                                  cid=f"<{img['cid']}>", disposition="inline",
+                                  filename=img.get("filename") or f"signature.{img['subtype']}")
     for path in attachments or []:
         ctype, _ = mimetypes.guess_type(path)
         maintype, subtype = (ctype or "application/octet-stream").split("/", 1)

@@ -1,12 +1,13 @@
 # PyInstaller build: one portable MasterMail.exe
 # pyinstaller --noconfirm --clean MasterMail.spec
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 ROOT = Path(SPECPATH)
 
 hidden = (
-    collect_submodules("webview")
+    collect_submodules("selenium")      # webdriver modules are imported lazily
+    + collect_submodules("webview")
     + collect_submodules("keyring.backends")
     + ["xlrd", "docx", "anthropic"]
 )
@@ -14,7 +15,8 @@ hidden = (
 a = Analysis(
     ["main.py"],
     pathex=[str(ROOT)],
-    datas=[(str(ROOT / "web"), "web"), (str(ROOT / "assets"), "assets")],
+    datas=[(str(ROOT / "web"), "web"), (str(ROOT / "assets"), "assets")]
+    + collect_data_files("selenium"),   # selenium-manager finds/downloads chromedriver
     hiddenimports=hidden,
     excludes=["tkinter", "pandas", "numpy", "matplotlib", "pytest", "IPython"],
     noarchive=False,

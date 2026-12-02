@@ -19,10 +19,10 @@ from .crawler import CrawlAborted, CrawlConfig, Crawler, CrawlResult
 from .db import Database
 from .ids import normalise_id, parse_ids
 from .jobs import Job, JobManager
-from .mailer import (BUILTIN_PLACEHOLDERS, MailError, SmtpSession, build_context, build_message,
+from .mailer import (BUILTIN_PLACEHOLDERS, SIGNATURE_CID, MailError, SmtpSession, build_context, build_message,
                      read_docx, recipients_of, render, text_to_html, unknown_placeholders)
 from .naming import safe_filename
-from .paths import uploads_dir
+from .paths import data_dir, uploads_dir
 from .settings import Settings
 from .splitter import SplitCancelled, group_rows, split_table
 from .tabular import (SUPPORTED_SUFFIXES, Table, TableError, describe_columns, detect_columns,
@@ -182,6 +182,49 @@ class Service:
         if self.native_dialogs is None:
             raise UserError("انتخاب فایل فقط در نسخه دسکتاپ در دسترس است.")
         return self.native_dialogs("file", {"title": title}) or ""
+
+    # ==================================================================
+    # image signature
+    # ==================================================================
+    SIGNATURE_TYPES = {b"\x89PNG\r\n\x1a\n": ("png", "image/png"), b"\xff\xd8\xff": ("jpeg", "image/jpeg"),
+                       b"GIF87a": ("gif", "image/gif"), b"GIF89a": ("gif", "image/gif")}
+    SIGNATURE_MAX_BYTES = 1024 * 1024
+
+    def set_signature_image(self, file_id: str) -> dict:
+        src = self.file_path(file_id)
+        data = src.read_bytes()
+        kind = next((v for magic, v in self.SIGNATURE_TYPES.items() if data.startswith(magic)), None)
+        if kind is None:
+            raise UserError("فقط تصویر PNG، JPG یا GIF برای امضا پذیرفته می‌شود.")
+        if len(data) > self.SIGNATURE_MAX_BYTES:
+            raise UserError("حجم تصویر امضا بیشتر از ۱ مگابایت است؛ تصویر کوچک‌تری انتخاب کنید.")
+        self.remove_signature_image(notify=False)
+        name = f"signature-{uuid.uuid4().hex[:8]}.{kind[0]}"
+        (data_dir() / name).write_bytes(data)
+        return self.update_settings({"sending": {"signature_image": name}})
+
+    def remove_signature_image(self, notify: bool = True) -> dict:
+        old = self.settings.section("sending").get("signature_image")
+        if old and re.fullmatch(r"signature-[0-9a-f]{8}\.(png|jpeg|gif)", old):
+            try:
+                (data_dir() / old).unlink()
+            except OSError:
+                pass
+        if notify:
+            return self.update_settings({"sending": {"signature_image": ""}})
+        self.settings.update({"sending": {"signature_image": ""}})
+        return self.settings.public()
+
+    def signature_image(self) -> tuple[bytes, str, str] | None:
+        """(bytes, subtype, mime) of the saved signature image, or None."""
+        name = self.settings.section("sending").get("signature_image")
+        if not name or not re.fullmatch(r"signature-[0-9a-f]{8}\.(png|jpeg|gif)", name):
+            return None
+        path = data_dir() / name
+        if not path.is_file():
+            return None
+        subtype = name.rsplit(".", 1)[1]
+        return path.read_bytes(), subtype, f"image/{subtype}"
 
     # ==================================================================
     # mail account
@@ -821,7 +864,7 @@ class Service:
         return self.get_campaign(cid)
 
     # -- preview / readiness ---------------------------------------------
-    def _render_for(self, campaign: dict, rec: dict) -> dict:
+    def _render_for(self, campaign: dict, rec: dict, for_preview: bool = False) -> dict:
         compose = campaign.get("compose", {})
         sending = self.settings.section("sending")
         smtp = self.settings.section("smtp")
@@ -831,9 +874,20 @@ class Service:
         body = render(compose.get("body", ""), ctx)
         signature = render(sending.get("signature", ""), ctx)
         text_body = body + (f"\n\n--\n{signature}" if signature.strip() else "")
+        image = self.signature_image() if sending.get("html", True) else None
+        inline, src = [], ""
+        if image:
+            data, subtype, mime = image
+            if for_preview:
+                import base64
+                src = f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
+            else:
+                src = f"cid:{SIGNATURE_CID}"
+                inline = [{"data": data, "maintype": "image", "subtype": subtype, "cid": SIGNATURE_CID}]
+        width = int(sending.get("signature_image_width") or 0)
         return {
-            "to": rec.get("email", ""), "subject": subject, "text": text_body,
-            "html": text_to_html(body, signature) if sending.get("html", True) else "",
+            "to": rec.get("email", ""), "subject": subject, "text": text_body, "inline_images": inline,
+            "html": text_to_html(body, signature, src, width) if sending.get("html", True) else "",
             "attachments": files,
             "unknown": unknown_placeholders(compose.get("subject", "") + "\n" + compose.get("body", ""), ctx),
         }
@@ -846,7 +900,8 @@ class Service:
         if rec is None:
             rec = next((r for r in recipients if not r.get("excluded")), None) or {
                 "seller_id": "123456", "name": "فروشگاه نمونه", "email": "seller@example.com", "row_count": 12, "fields": {}}
-        data = self._render_for(campaign, rec)
+        data = self._render_for(campaign, rec, for_preview=True)
+        data.pop("inline_images", None)
         data["seller_id"] = rec["seller_id"]
         data["attachments"] = [{"name": os.path.basename(p), "size": os.path.getsize(p)} for p in data["attachments"]]
         data["from"] = self.settings.from_address()
@@ -908,6 +963,7 @@ class Service:
             subject=subject_prefix + data["subject"], body=data["text"], html_body=data["html"] or None,
             attachments=data["attachments"], reply_to=smtp.get("reply_to", ""),
             bcc=self.settings.from_address() if sending.get("bcc_self") else "",
+            inline_images=data.get("inline_images"),
         )
 
     def start_send(self, cid: str, payload: dict) -> dict:
