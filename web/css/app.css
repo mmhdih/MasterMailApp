@@ -427,3 +427,4 @@ mark.ph { background: rgba(255, 204, 0, .35); color: inherit; border-radius: 4px
   .step span.t { display: none; }
 }
 .card .crawl-chooser { box-shadow: none; padding: 4px 0 0; background: transparent; }
+.sig-preview { max-height: 90px; object-fit: contain; border-radius: 8px; background: #fff; border: 1px solid var(--separator); padding: 4px; }

@@ -48,6 +48,50 @@ def _app_mode_browser(url: str) -> subprocess.Popen | None:
     return None
 
 
+def _check_browser() -> str:
+    """Open headless Chrome through the app's own crawler and read an email from a local page."""
+    import http.server
+    import threading
+
+    page = '<html><body><input name="email" value="ok@example.ir"><input name="business_name_fa" value="فروشگاه"></body></html>'
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            data = page.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        from mastermail.crawler import CrawlConfig, Crawler
+        from mastermail.jobs import JobManager
+
+        cfg = CrawlConfig(base_url=f"http://127.0.0.1:{httpd.server_address[1]}/seller/{{id}}/",
+                          headless=True, keep_profile=False, delay=0, element_timeout=5, retries=0)
+        holder: dict = {}
+        job = JobManager().start("check", "browser", lambda j: Crawler(cfg, j).run(["1"]))
+        import time
+
+        while not job.finished_at:
+            time.sleep(0.2)
+        if job.error:
+            return f"FAIL {job.error}"
+        res = (job.result.results or [{}])[0]
+        holder.update(res)
+        return "ok" if holder.get("email") == "ok@example.ir" else f"FAIL got {holder}"
+    except Exception as exc:  # noqa: BLE001
+        return f"FAIL {exc}"
+    finally:
+        httpd.shutdown()
+
+
 def _self_check() -> int:
     """Import every runtime dependency and exercise the app end to end without a window."""
     import importlib
@@ -56,12 +100,22 @@ def _self_check() -> int:
     import urllib.request
 
     results: dict[str, str] = {}
-    for mod in ("webview", "keyring", "selenium.webdriver", "docx", "anthropic", "openpyxl", "xlrd"):
+    for mod in ("webview", "keyring", "selenium.webdriver", "selenium.webdriver.chrome.webdriver",
+                "selenium.webdriver.chrome.service", "selenium.webdriver.chrome.options",
+                "selenium.webdriver.common.by", "docx", "anthropic", "openpyxl", "xlrd"):
         try:
             importlib.import_module(mod)
             results[mod] = "ok"
         except Exception as exc:  # noqa: BLE001
             results[mod] = f"FAIL {exc}"
+    try:
+        from selenium.webdriver.common.selenium_manager import SeleniumManager
+
+        results["selenium-manager"] = "ok" if SeleniumManager()._get_binary().is_file() else "FAIL missing"
+    except Exception as exc:  # noqa: BLE001
+        results["selenium-manager"] = f"FAIL {exc}"
+    if os.environ.get("MASTERMAIL_CHECK_BROWSER"):
+        results["crawl with real Chrome"] = _check_browser()
     try:
         from mastermail.paths import resource
 

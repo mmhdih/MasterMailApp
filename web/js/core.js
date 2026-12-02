@@ -62,6 +62,7 @@ export async function upload(file, onProgress) {
     xhr.send(file);
   });
 }
+export const authUrl = (path) => path + (path.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(TOKEN);
 export const downloadUrl = (path) => `/api/download?t=${encodeURIComponent(TOKEN)}&path=${encodeURIComponent(path)}`;
 
 // ---------------------------------------------------------------- events

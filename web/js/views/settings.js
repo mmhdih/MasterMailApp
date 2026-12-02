@@ -1,5 +1,5 @@
 // Settings: mail account, sending, crawler, AI, appearance, about.
-import { h, mount, icon, button, toggle, segmented, select, groupRow, toast, post, store, refreshState, applyTheme, fa, openPath } from "../core.js";
+import { h, mount, icon, button, toggle, segmented, select, groupRow, toast, post, del, upload, authUrl, store, refreshState, applyTheme, fa, openPath } from "../core.js";
 
 export function settingsView(page) {
   const s = store.state.settings;
@@ -34,6 +34,34 @@ export function settingsView(page) {
     placeholder: has ? "•••••••• (ذخیره شده)" : placeholder, autocomplete: "new-password",
     onInput: (e) => { secrets[kind] = e.target.value; saveSoon(); } });
 
+  function signatureImageRow() {
+    const slot = h("div", { class: "row wrap", style: { justifyContent: "flex-end", gap: "10px" } });
+    const fileInput = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif", class: "hidden", onChange: async (e) => {
+      const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+      try {
+        const up = await upload(f);
+        store.state.settings = await post("/api/signature-image", { file_id: up.file_id });
+        toast("امضای تصویری ذخیره شد", "ok"); render();
+      } catch (err) { toast(err.message, "error"); }
+    } });
+    const render = () => {
+      const has = store.state.settings.derived.has_signature_image;
+      const width = store.state.settings.sending.signature_image_width || 220;
+      mount(slot, fileInput, has
+        ? [h("img", { class: "sig-preview", alt: "امضا", src: authUrl("/api/signature-image?v=" + Date.now()), style: { width: Math.min(width, 260) + "px" } }),
+           h("label", { class: "row", style: { gap: "6px", fontSize: "12.5px" } }, h("span", { class: "muted" }, "عرض (پیکسل)"),
+             h("input", { class: "input ltr", dir: "ltr", type: "number", min: 40, max: 640, value: width, style: { width: "80px", height: "30px" },
+               onChange: (e) => { setPath("sending.signature_image_width", Math.max(40, Math.min(640, +e.target.value || 220))); store.state.settings.sending.signature_image_width = +e.target.value; render(); } })),
+           button("تغییر", { kind: "sm", onClick: () => fileInput.click(), busy: false }),
+           button("حذف", { kind: "sm danger", icon: "trash", onClick: async () => { store.state.settings = await del("/api/signature-image"); toast("امضای تصویری حذف شد", "ok"); render(); } })]
+        : button("انتخاب تصویر", { kind: "tinted", icon: "upload", onClick: () => fileInput.click(), busy: false }));
+    };
+    render();
+    return groupRow("امضای تصویری", slot, {
+      sub: s.sending.html === false ? "برای نمایش تصویر، «ایمیل با قالب‌بندی زیبا (HTML)» باید روشن باشد."
+        : "مثل لوگو یا امضای اسکن‌شده؛ زیر متن امضا در همه ایمیل‌ها می‌آید و داخل خود ایمیل قرار می‌گیرد. PNG، JPG یا GIF تا ۱ مگابایت." });
+  }
+
   mount(page,
     h("h1", { class: "large-title" }, "تنظیمات"),
     h("p", { class: "page-sub" }, "تغییرات خودکار ذخیره می‌شوند."),
@@ -62,7 +90,8 @@ export function settingsView(page) {
       groupRow("ایمیل با قالب‌بندی زیبا (HTML)", sw("sending.html", s.sending.html), { sub: "نسخه متنی ساده هم همیشه همراه ایمیل ارسال می‌شود." }),
       groupRow("یک نسخه مخفی (BCC) برای خودم", sw("sending.bcc_self", s.sending.bcc_self)),
       groupRow("امضا", h("textarea", { class: "textarea", rows: 3, style: { width: "320px", minHeight: "76px" }, placeholder: "نام شما\nسمت\nشماره تماس",
-        onInput: (e) => setPath("sending.signature", e.target.value) }, s.sending.signature || ""), { sub: "زیر همه ایمیل‌ها اضافه می‌شود." })),
+        onInput: (e) => setPath("sending.signature", e.target.value) }, s.sending.signature || ""), { sub: "زیر همه ایمیل‌ها اضافه می‌شود." }),
+      signatureImageRow()),
 
     h("div", { class: "group-label" }, "کراولر پنل"),
     h("div", { class: "group" },

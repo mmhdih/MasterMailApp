@@ -364,3 +364,33 @@ def test_crawl_modes_in_ui(browser, app):
     ctx.close()
     assert not errors, errors
     assert not problems, "\n".join(problems)
+
+
+def test_signature_image_in_settings_and_preview(browser, app):
+    from test_signature import tiny_png
+    ctx, page, errors = open_page(browser, app)
+    page.evaluate("location.hash = '#/settings'")
+    page.wait_for_selector("text=امضای تصویری")
+    page.locator("button:has-text('انتخاب تصویر')").click()
+    page.set_input_files("input[type=file][accept^='image']", files=[{
+        "name": "امضای من.png", "mimeType": "image/png", "buffer": tiny_png(40, 12)}])
+    img = page.locator("img.sig-preview")
+    img.wait_for()
+    page.wait_for_function("document.querySelector('img.sig-preview').naturalWidth === 40")
+    problems = audit(page, "تنظیمات با امضای تصویری")
+
+    page.evaluate(f"location.hash = '#/campaign/{app['campaign']}'")
+    page.wait_for_selector(".stepper")
+    page.locator(".stepper .step").nth(2).click()
+    frame = page.frame_locator(".mail-preview iframe")
+    sig = frame.locator("img[alt='امضا']")
+    sig.wait_for()
+    assert sig.evaluate("e => e.naturalWidth") == 40
+
+    page.evaluate("location.hash = '#/settings'")
+    page.locator("button:has-text('حذف')").click()
+    page.wait_for_selector("button:has-text('انتخاب تصویر')")
+    assert app["svc"].signature_image() is None
+    ctx.close()
+    assert not errors, errors
+    assert not problems, "\n".join(problems)

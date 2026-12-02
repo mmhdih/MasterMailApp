@@ -77,9 +77,11 @@ class CrawlAborted(Exception):
 
 
 def default_driver_factory(cfg: CrawlConfig):
-    from selenium import webdriver
+    # Import the concrete modules: selenium.webdriver loads Chrome lazily, which
+    # PyInstaller cannot see, and a frozen exe would then miss it.
     from selenium.webdriver.chrome.options import Options
     from selenium.webdriver.chrome.service import Service
+    from selenium.webdriver.chrome.webdriver import WebDriver as Chrome
 
     options = Options()
     if cfg.headless:
@@ -95,7 +97,7 @@ def default_driver_factory(cfg: CrawlConfig):
     options.add_experimental_option("excludeSwitches", ["enable-automation"])
     options.add_experimental_option("useAutomationExtension", False)
     service = Service(cfg.chromedriver_path) if cfg.chromedriver_path else Service()
-    driver = webdriver.Chrome(service=service, options=options)
+    driver = Chrome(service=service, options=options)
     driver.set_page_load_timeout(cfg.page_timeout)
     return driver
 
