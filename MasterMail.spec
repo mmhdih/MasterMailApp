@@ -7,6 +7,7 @@ ROOT = Path(SPECPATH)
 
 hidden = (
     collect_submodules("selenium")      # webdriver modules are imported lazily
+    + collect_submodules("websocket")     # DevTools connection to Chrome/Edge
     + collect_submodules("webview")
     + collect_submodules("keyring.backends")
     + ["xlrd", "docx", "anthropic"]
