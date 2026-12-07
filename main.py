@@ -48,6 +48,28 @@ def _app_mode_browser(url: str) -> subprocess.Popen | None:
     return None
 
 
+def _check_show_window() -> str:
+    """Open a visible browser, minimise it and bring it back like the login 'show window' button does."""
+    import tempfile
+    import time
+
+    try:
+        from mastermail.browser import CdpDriver
+
+        d = CdpDriver(profile_dir=tempfile.mkdtemp(prefix="mm-show-"), headless=False)
+        try:
+            wid = d._call("Browser.getWindowForTarget")["windowId"]
+            d._call("Browser.setWindowBounds", {"windowId": wid, "bounds": {"windowState": "minimized"}})
+            time.sleep(1.0)
+            done = d.show_window()
+            state = d._call("Browser.getWindowBounds", {"windowId": wid})["bounds"]["windowState"]
+            return "ok" if done["devtools"] and state != "minimized" else f"FAIL {done} state={state}"
+        finally:
+            d.quit()
+    except Exception as exc:  # noqa: BLE001
+        return f"FAIL {type(exc).__name__}: {exc}"
+
+
 def _check_browser(engine: str = "direct", browser: str = "auto") -> str:
     """Open headless Chrome through the app's own crawler and read an email from a local page."""
     import http.server
@@ -125,6 +147,7 @@ def _self_check() -> int:
         results["crawl with Chrome (direct, no chromedriver)"] = _check_browser(engine="direct", browser="chrome")
         results["crawl with Edge (direct, no chromedriver)"] = _check_browser(engine="direct", browser="edge")
         results["crawl with Chrome (selenium)"] = _check_browser(engine="selenium", browser="chrome")
+        results["show browser window for login"] = _check_show_window()
     try:
         from mastermail.paths import resource
 

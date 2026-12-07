@@ -17,6 +17,37 @@ except BrowserNotFound:
     BROWSER = None
 pytestmark = pytest.mark.skipif(BROWSER is None, reason="no Chrome/Chromium/Edge installed")
 
+# ---------------------------------------------------------------- visible window (login)
+import shutil as _shutil
+import subprocess as _subprocess
+import sys as _sys
+
+
+@pytest.fixture(scope="module")
+def display():
+    """A screen for a visible (non-headless) browser: the real one, or Xvfb on a headless Linux box."""
+    if _sys.platform != "linux" or os.environ.get("DISPLAY"):
+        yield os.environ.get("DISPLAY", "")
+        return
+    if not _shutil.which("Xvfb"):
+        pytest.skip("no display and no Xvfb")
+    proc = _subprocess.Popen(["Xvfb", ":97", "-screen", "0", "1400x1000x24", "-nolisten", "tcp"],
+                             stdout=_subprocess.DEVNULL, stderr=_subprocess.DEVNULL)
+    time.sleep(1.0)
+    os.environ["DISPLAY"] = ":97"
+    wm = None
+    if _shutil.which("openbox"):      # a window manager, so minimise/restore really happen
+        wm = _subprocess.Popen(["openbox"], stdout=_subprocess.DEVNULL, stderr=_subprocess.DEVNULL)
+        time.sleep(1.0)
+    try:
+        yield ":97"
+    finally:
+        if wm:
+            wm.terminate()
+        os.environ.pop("DISPLAY", None)
+        proc.terminate()
+
+
 SELLERS = {"1001": ("ali@shop.ir", "فروشگاه علی"), "1002": (None, "فقط نام"), "1003": ("reza@shop.ir", "لوازم رضا")}
 
 
@@ -39,7 +70,7 @@ def test_driver_reads_pages_without_chromedriver(tmp_path):
     assert d._proc is None
 
 
-def test_full_campaign_crawl_with_real_browser_and_login(env):
+def test_full_campaign_crawl_with_real_browser_and_login(env, display):
     from mastermail.db import Database
     from mastermail.jobs import JobManager
     from mastermail.service import Service
@@ -95,4 +126,73 @@ def test_closed_window_is_reopened(tmp_path):
     assert job.state == "done", job.error
     assert [r.email for r in seen] == ["ali@shop.ir", "reza@shop.ir"]
     assert any("دوباره" in l["text"] for l in job.logs)   # "browser restarted" was logged
+    panel.stop()
+
+
+def _minimise_and_wait(driver):
+    wid, _ = _window_state(driver)
+    driver._call("Browser.setWindowBounds", {"windowId": wid, "bounds": {"windowState": "minimized"}})
+    deadline = time.time() + 5
+    while _window_state(driver)[1] != "minimized" and time.time() < deadline:
+        time.sleep(0.1)
+    return _window_state(driver)[1]
+
+
+def _window_state(driver):
+    wid = driver._call("Browser.getWindowForTarget")["windowId"]
+    return wid, driver._call("Browser.getWindowBounds", {"windowId": wid})["bounds"]["windowState"]
+
+
+def test_show_window_restores_a_minimised_window(tmp_path, display):
+    d = CdpDriver(profile_dir=str(tmp_path / "p"), headless=False, page_timeout=15)
+    try:
+        assert _minimise_and_wait(d) == "minimized"
+        done = d.show_window()
+        assert done["devtools"] is True and done["state"] == "normal"
+        assert _window_state(d)[1] == "normal"
+    finally:
+        d.quit()
+
+
+def test_login_reopens_a_hidden_browser_as_a_window_and_show_button_works(tmp_path, display):
+    from mastermail.crawler import CrawlConfig, Crawler
+    from mastermail.jobs import JobManager
+
+    panel = Panel(SELLERS, require_login=True)
+    cfg = CrawlConfig(base_url=panel.base_url, headless=True, delay=0, element_timeout=2, retries=0,
+                      login_wait=60, profile_dir=str(tmp_path / "p"))
+    crawlers = []
+
+    def work(job):
+        crawlers.append(Crawler(cfg, job))
+        return crawlers[0].run(["1001", "1003"])
+
+    jm = JobManager()
+    job = jm.start("crawl", "t", work)
+    deadline = time.time() + 60
+    while job.state != "waiting" and not job.finished_at and time.time() < deadline:
+        time.sleep(0.1)
+    assert job.state == "waiting", (job.state, job.error, [l["text"] for l in job.logs])
+    driver = crawlers[0].driver
+    assert driver.headless is False                        # reopened as a real window for the login
+    assert job.action["browser"] in ("Google Chrome", "Microsoft Edge")
+    assert job.action["shown"] is True
+    assert any("حالت مخفی" in l["text"] for l in job.logs)
+
+    # the user minimised it / lost it: the "show browser window" button brings it back
+    assert _minimise_and_wait(driver) == "minimized"
+    jm.control(job.id, "show-browser")
+    deadline = time.time() + 10
+    while _window_state(driver)[1] != "normal" and time.time() < deadline:
+        time.sleep(0.2)
+    assert _window_state(driver)[1] == "normal"
+
+    panel.logged_in = True                                  # the user signs in in that window
+    driver.get(panel.base_url.replace("{id}", "1001"))      # (what the user's browsing does)
+    deadline = time.time() + 60
+    while not job.finished_at and time.time() < deadline:
+        time.sleep(0.2)
+    assert job.state == "done", (job.error, [l["text"] for l in job.logs[-4:]])
+    assert [r["email"] for r in job.result.results] == ["ali@shop.ir", "reza@shop.ir"]
+    assert any("خودکار تشخیص" in l["text"] for l in job.logs)   # login detected without pressing the button
     panel.stop()

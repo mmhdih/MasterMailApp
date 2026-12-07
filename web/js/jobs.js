@@ -35,7 +35,9 @@ export function jobCard(initial, { onDone, onItem, compact = false } = {}) {
       mount(banner, h("div", { class: "banner" },
         h("div", { class: "b-ico" }, icon("key", 18, 2)),
         h("div", { class: "txt" }, h("b", {}, "ورود به پنل لازم است"),
-          h("small", {}, "در پنجره کروم که باز شده وارد حساب خود شوید. برنامه ورود را خودکار تشخیص می‌دهد؛ یا پس از ورود این دکمه را بزنید.")),
+          h("small", {}, `در پنجره ${job.action.browser || "مرورگر"} که مستر میل باز کرده وارد پنل شوید. ورود در کروم معمولی خودتان حساب نمی‌شود. `
+            + "اگر پنجره را نمی‌بینید، «نمایش پنجره مرورگر» را بزنید یا آن را در نوار وظیفه ویندوز پیدا کنید. برنامه ورود را خودکار تشخیص می‌دهد.")),
+        button("نمایش پنجره مرورگر", { icon: "eye", onClick: () => post(`/api/jobs/${job.id}/show-browser`) }),
         button("ورود انجام شد", { kind: "primary", icon: "check", onClick: () => post(`/api/jobs/${job.id}/confirm-login`) })));
     } else if (job.state === "failed") {
       mount(banner, h("div", { class: "banner red" }, h("div", { class: "b-ico" }, icon("warn", 18, 2)),
