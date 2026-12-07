@@ -48,7 +48,7 @@ def _app_mode_browser(url: str) -> subprocess.Popen | None:
     return None
 
 
-def _check_browser() -> str:
+def _check_browser(engine: str = "direct", browser: str = "auto") -> str:
     """Open headless Chrome through the app's own crawler and read an email from a local page."""
     import http.server
     import threading
@@ -74,7 +74,8 @@ def _check_browser() -> str:
         from mastermail.jobs import JobManager
 
         cfg = CrawlConfig(base_url=f"http://127.0.0.1:{httpd.server_address[1]}/seller/{{id}}/",
-                          headless=True, keep_profile=False, delay=0, element_timeout=5, retries=0)
+                          headless=True, keep_profile=False, delay=0, element_timeout=5, retries=0,
+                          engine=engine, browser=browser)
         holder: dict = {}
         job = JobManager().start("check", "browser", lambda j: Crawler(cfg, j).run(["1"]))
         import time
@@ -114,8 +115,16 @@ def _self_check() -> int:
         results["selenium-manager"] = "ok" if SeleniumManager()._get_binary().is_file() else "FAIL missing"
     except Exception as exc:  # noqa: BLE001
         results["selenium-manager"] = f"FAIL {exc}"
+    if "websocket" not in results:
+        try:
+            importlib.import_module("websocket")
+            results["websocket"] = "ok"
+        except Exception as exc:  # noqa: BLE001
+            results["websocket"] = f"FAIL {exc}"
     if os.environ.get("MASTERMAIL_CHECK_BROWSER"):
-        results["crawl with real Chrome"] = _check_browser()
+        results["crawl with Chrome (direct, no chromedriver)"] = _check_browser(engine="direct", browser="chrome")
+        results["crawl with Edge (direct, no chromedriver)"] = _check_browser(engine="direct", browser="edge")
+        results["crawl with Chrome (selenium)"] = _check_browser(engine="selenium", browser="chrome")
     try:
         from mastermail.paths import resource
 

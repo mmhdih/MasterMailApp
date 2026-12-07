@@ -24,7 +24,7 @@ THEMES = ["light", "dark"]
 # Latin words that are fine inside right-to-left text (product and protocol names).
 ALLOWED_LATIN = {
     "MasterMail", "SMTP", "STARTTLS", "SSL", "CSV", "Excel", "Word", "Reply", "To", "BCC", "HTML", "API",
-    "Claude", "Opus", "Sonnet", "Haiku", "Chrome", "chromedriver", "Selenium", "Manager", "Headless",
+    "Claude", "Opus", "Sonnet", "Haiku", "Chrome", "Edge", "chromedriver", "Selenium", "Manager", "Headless",
     "Powered", "By", "HajMehdi", "xlsx", "xls", "csv", "PDF", "Dry", "Run", "Credential", "Windows",
     "Documents", "Splits", "seller", "id", "name", "email", "ms", "id}", "XLSX", "DOCX", "ANY",
 }

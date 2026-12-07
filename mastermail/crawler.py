@@ -35,6 +35,8 @@ class CrawlConfig:
     keep_profile: bool = True
     chrome_binary: str = ""
     chromedriver_path: str = ""
+    engine: str = "direct"          # direct (DevTools, no chromedriver) | selenium
+    browser: str = "auto"           # auto (Chrome, then Edge) | chrome | edge
     login_wait: int = 300
     profile_dir: str = ""
 
@@ -77,6 +79,23 @@ class CrawlAborted(Exception):
 
 
 def default_driver_factory(cfg: CrawlConfig):
+    if cfg.engine != "selenium":
+        return direct_driver_factory(cfg)
+    return selenium_driver_factory(cfg)
+
+
+def direct_driver_factory(cfg: CrawlConfig):
+    """Chrome or Edge over DevTools: no chromedriver, nothing downloaded."""
+    import tempfile
+
+    from .browser import CdpDriver
+
+    profile = cfg.profile_dir if cfg.keep_profile and cfg.profile_dir else tempfile.mkdtemp(prefix="mastermail-browser-")
+    return CdpDriver(binary=cfg.chrome_binary, browser=cfg.browser, profile_dir=profile,
+                     headless=cfg.headless, page_timeout=cfg.page_timeout)
+
+
+def selenium_driver_factory(cfg: CrawlConfig):
     # Import the concrete modules: selenium.webdriver loads Chrome lazily, which
     # PyInstaller cannot see, and a frozen exe would then miss it.
     from selenium.webdriver.chrome.options import Options
@@ -151,12 +170,14 @@ class Crawler:
         return self.cfg.base_url.replace("{id}", seller_id)
 
     def _start_driver(self) -> None:
-        self.job.log("info", "در حال باز کردن مرورگر کروم…")
+        self.job.log("info", "در حال باز کردن مرورگر…")
         try:
             self.driver = self.driver_factory(self.cfg)
         except Exception as exc:  # noqa: BLE001
+            self.job.log("error", f"جزئیات فنی: {type(exc).__name__}: {_short(exc)}")
             raise CrawlAborted(driver_error_hint(exc)) from exc
-        self.job.log("ok", "مرورگر آماده است.")
+        name = {"chrome": "Google Chrome", "edge": "Microsoft Edge"}.get(getattr(self.driver, "kind", ""), "مرورگر")
+        self.job.log("ok", f"{name} آماده است.")
 
     def _restart(self) -> bool:
         self.job.log("warn", "ارتباط با مرورگر قطع شد؛ راه‌اندازی دوباره…")
@@ -337,6 +358,13 @@ def _short(exc: Exception) -> str:
 
 def driver_error_hint(exc: Exception) -> str:
     message = str(exc).lower()
+    kind = type(exc).__name__
+    if kind == "BrowserNotFound":
+        if "custom path" in message:
+            return "مرورگری در مسیری که در تنظیمات وارد کرده‌اید پیدا نشد. مسیر را اصلاح یا خالی کنید."
+        return "هیچ‌کدام از مرورگرهای Google Chrome یا Microsoft Edge پیدا نشد. یکی را نصب کنید یا مسیرش را در «تنظیمات › کراولر پنل» وارد کنید."
+    if kind == "ProfileInUse":
+        return "پنجره مرورگری که برنامه قبلاً باز کرده هنوز باز است. آن پنجره را ببندید و دوباره تلاش کنید."
     if "cannot find chrome binary" in message or "no chrome binary" in message:
         return "مرورگر Google Chrome پیدا نشد. کروم را نصب کنید یا مسیر آن را در تنظیمات کراولر وارد کنید."
     if "user data directory is already in use" in message:
@@ -344,5 +372,8 @@ def driver_error_hint(exc: Exception) -> str:
     if "only supports chrome version" in message or "session not created" in message:
         return "نسخه chromedriver با کروم هماهنگ نیست. مسیر chromedriver را در تنظیمات خالی بگذارید تا خودکار دریافت شود."
     if "unable to obtain driver" in message or "selenium manager" in message:
-        return "دریافت خودکار chromedriver ناموفق بود (اینترنت را بررسی کنید) یا مسیر آن را در تنظیمات وارد کنید."
+        return ("دریافت خودکار chromedriver ناموفق بود. در «تنظیمات › کراولر پنل» روش اتصال را روی "
+                "«مستقیم» بگذارید؛ این روش به chromedriver نیاز ندارد.")
+    if "devtools" in message:
+        return f"اتصال به مرورگر برقرار نشد: {_short(exc)}"
     return f"اجرای مرورگر ناموفق بود: {_short(exc)}"

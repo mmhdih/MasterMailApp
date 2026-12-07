@@ -59,6 +59,8 @@ DEFAULTS: dict[str, Any] = {
         "keep_profile": True,
         "chrome_binary": "",
         "chromedriver_path": "",
+        "engine": "direct",          # direct: DevTools, no chromedriver | selenium
+        "browser": "auto",           # auto: Chrome, else Edge | chrome | edge
         "login_wait": 300,
         "cache_days": 30,
     },
