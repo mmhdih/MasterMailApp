@@ -250,17 +250,38 @@ class Crawler:
             self.job.log("ok", "نشست قبلی معتبر است؛ نیازی به ورود دوباره نیست.")
             return True
 
-        self.job.log("warn", "در پنجره کروم وارد پنل شوید؛ سپس «ورود انجام شد» را بزنید.")
+        if self.cfg.headless:
+            # A hidden browser cannot be signed into: reopen it as a normal window for the login.
+            self.job.log("info", "حالت مخفی مرورگر برای ورود به پنل موقتاً خاموش شد؛ پنجره مرورگر باز می‌شود.")
+            self.cfg.headless = False
+            self._quit()
+            self._start_driver()
+            self._goto(url)
+            self._wait_for_form()
+            if self._looks_logged_in():
+                return True
+
+        browser = self._browser_name()
+        self.job.log("warn", f"در پنجره {browser} که مستر میل باز کرده وارد پنل شوید (ورود در مرورگر معمولی خودتان حساب نمی‌شود)؛ "
+                             "برنامه ورود را خودکار تشخیص می‌دهد.")
+        shown = self._show_browser()
         confirmed = self.job.signal("confirm-login")
+        show_again = self.job.signal("show-browser")
         confirmed.clear()
-        self.job.request_action({"type": "login", "url": url})
+        show_again.clear()
+        self.job.message = "منتظر ورود شما به پنل"
+        self.job.request_action({"type": "login", "url": url, "browser": browser, "shown": shown})
         deadline = time.monotonic() + max(self.cfg.login_wait, 30)
         try:
             while time.monotonic() < deadline:
                 if self.job.stopped:
                     raise JobCancelled()
-                if confirmed.wait(timeout=2.0):
+                if confirmed.wait(timeout=1.0):
                     break
+                if show_again.is_set():
+                    show_again.clear()
+                    self._show_browser()
+                    continue
                 if self._looks_logged_in():
                     self.job.log("ok", "ورود به‌صورت خودکار تشخیص داده شد.")
                     break
@@ -277,6 +298,24 @@ class Crawler:
         else:
             self.job.log("warn", "فرم اطلاعات فروشنده هنوز دیده نمی‌شود؛ ادامه می‌دهیم.")
         return True
+
+    def _browser_name(self) -> str:
+        return {"chrome": "Google Chrome", "edge": "Microsoft Edge"}.get(getattr(self.driver, "kind", ""), "کروم")
+
+    def _show_browser(self) -> bool:
+        """Bring the crawler's browser window to the front; True when something was done."""
+        driver = self.driver
+        if driver is None:
+            return False
+        try:
+            if hasattr(driver, "show_window"):
+                done = driver.show_window()
+                return bool(done.get("devtools") or done.get("os"))
+            driver.minimize_window()   # Selenium: minimise → maximise brings the window forward
+            driver.maximize_window()
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
     def _read(self, selector: str) -> str:
         from selenium.webdriver.common.by import By
@@ -374,6 +413,9 @@ def driver_error_hint(exc: Exception) -> str:
     if "unable to obtain driver" in message or "selenium manager" in message:
         return ("دریافت خودکار chromedriver ناموفق بود. در «تنظیمات › کراولر پنل» روش اتصال را روی "
                 "«مستقیم» بگذارید؛ این روش به chromedriver نیاز ندارد.")
+    if "exited right after start" in message:
+        return (f"مرورگر بلافاصله بعد از باز شدن بسته شد ({_short(exc)}). اگر آنتی‌ویروس یا سیاست شرکت جلوی آن را "
+                "می‌گیرد، در «تنظیمات › کراولر پنل» مرورگر دیگری (Chrome یا Edge) را انتخاب کنید.")
     if "devtools" in message:
         return f"اتصال به مرورگر برقرار نشد: {_short(exc)}"
     return f"اجرای مرورگر ناموفق بود: {_short(exc)}"

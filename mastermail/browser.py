@@ -86,6 +86,54 @@ def find_browser(preferred: str = BROWSER_AUTO, custom_path: str = "") -> tuple[
     raise BrowserNotFound("no chrome or edge binary found")
 
 
+def _allow_foreground() -> None:
+    """Let the browser we are about to start take the foreground (Windows blocks that by default)."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)  # ASFW_ANY
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _win32_raise(pid: int) -> bool:
+    """Restore and focus the visible top-level windows that belong to the browser process."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+        found: list[int] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def callback(hwnd, _lparam):
+            owner = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if owner.value == pid and (user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd)):
+                if user32.GetWindowTextLengthW(hwnd) > 0:
+                    found.append(hwnd)
+            return True
+
+        user32.EnumWindows(callback, 0)
+        for hwnd in found:
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            fg = user32.GetForegroundWindow()
+            fg_thread = user32.GetWindowThreadProcessId(fg, None)
+            me = kernel32.GetCurrentThreadId()
+            if fg_thread and fg_thread != me:
+                user32.AttachThreadInput(me, fg_thread, True)
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+            if fg_thread and fg_thread != me:
+                user32.AttachThreadInput(me, fg_thread, False)
+        return bool(found)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _no_proxy_opener() -> urllib.request.OpenerDirector:
     # The debugging port is on 127.0.0.1; a system or corporate proxy must never see it.
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -143,29 +191,26 @@ class CdpDriver:
         profile.mkdir(parents=True, exist_ok=True)
         self.profile = profile
 
-        port_file = profile / "DevToolsActivePort"
-        try:
-            port_file.unlink()
-        except OSError:
-            pass
-        args = [self.binary, f"--user-data-dir={profile}", "--remote-debugging-port=0",
+        self.headless = headless
+        self._args = [self.binary, f"--user-data-dir={profile}", "--remote-debugging-port=0",
                 "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check",
                 "--disable-default-apps", "--window-size=1280,900", "--lang=fa", *(extra_args or [])]
         if headless:
-            args.append("--headless=new")
+            self._args.append("--headless=new")
         if sys.platform != "win32" and hasattr(os, "geteuid") and os.geteuid() == 0:
-            args.append("--no-sandbox")  # Chromium refuses to run as root otherwise (Linux CI)
-        args.append("about:blank")
-        flags = 0
-        if sys.platform == "win32":
-            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        try:
-            self._proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                          stdin=subprocess.DEVNULL, creationflags=flags)
-        except OSError as exc:
-            raise BrowserNotFound(f"cannot start browser {self.binary}: {exc}") from exc
+            self._args.append("--no-sandbox")  # Chromium refuses to run as root otherwise (Linux CI)
+        self._args.append("about:blank")
 
-        port = self._wait_port(port_file, start_timeout)
+        # A browser we closed a moment ago may still be releasing the profile: retry briefly.
+        deadline = time.monotonic() + 8
+        while True:
+            try:
+                port = self._launch(start_timeout)
+                break
+            except ProfileInUse:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(1.0)
         self._base = f"http://127.0.0.1:{port}"
         ws_url = self._page_target()
         try:
@@ -177,6 +222,28 @@ class CdpDriver:
         self._call("Page.enable")
 
     # -- startup ----------------------------------------------------------
+    def _launch(self, start_timeout: float) -> int:
+        port_file = self.profile / "DevToolsActivePort"
+        try:
+            port_file.unlink()
+        except OSError:
+            pass
+        _allow_foreground()
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if sys.platform == "win32" else 0
+        try:
+            self._proc = subprocess.Popen(self._args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                          stdin=subprocess.DEVNULL, creationflags=flags)
+        except OSError as exc:
+            raise BrowserNotFound(f"cannot start browser {self.binary}: {exc}") from exc
+        return self._wait_port(port_file, start_timeout)
+
+    def _profile_locked(self) -> bool:
+        for name in ("SingletonLock", "lockfile"):
+            lock = self.profile / name
+            if lock.exists() or lock.is_symlink():
+                return True
+        return False
+
     def _wait_port(self, port_file: Path, timeout: float) -> int:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -187,8 +254,12 @@ class CdpDriver:
             except (OSError, IndexError):
                 pass
             if self._proc and self._proc.poll() is not None:
-                # The launcher handed the window to a browser already running on this profile.
-                raise ProfileInUse("user data directory is already in use")
+                code = self._proc.returncode
+                self._proc = None
+                if self._profile_locked():
+                    # The launcher handed over to a browser already running on this profile.
+                    raise ProfileInUse("user data directory is already in use")
+                raise WebDriverException(f"browser exited right after start (exit code {code})")
             time.sleep(0.15)
         self.quit()
         raise WebDriverException("browser did not open its DevTools port in time")
@@ -275,6 +346,36 @@ class CdpDriver:
             from selenium.common.exceptions import NoSuchElementException
             raise NoSuchElementException(selector)
         return found[0]
+
+    def show_window(self) -> dict:
+        """Bring the browser window to the front, out of the taskbar or from behind other windows.
+
+        Returns what was done, for logging and tests.
+        """
+        done = {"devtools": False, "os": False, "state": ""}
+        if self.headless:
+            return done
+        try:
+            win = self._call("Browser.getWindowForTarget", timeout=5)
+            wid = win["windowId"]
+            # minimise → normal forces Windows to activate the window instead of only flashing it
+            self._call("Browser.setWindowBounds", {"windowId": wid, "bounds": {"windowState": "minimized"}}, timeout=5)
+            for _ in range(5):  # window managers apply state changes asynchronously
+                self._call("Browser.setWindowBounds", {"windowId": wid, "bounds": {"windowState": "normal"}}, timeout=5)
+                time.sleep(0.25)
+                done["state"] = self._call("Browser.getWindowBounds", {"windowId": wid}, timeout=5)["bounds"].get("windowState", "")
+                if done["state"] != "minimized":
+                    break
+            done["devtools"] = True
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._call("Page.bringToFront", timeout=5)
+        except Exception:  # noqa: BLE001
+            pass
+        if self._proc is not None:
+            done["os"] = _win32_raise(self._proc.pid)
+        return done
 
     def quit(self) -> None:
         # Browser.close lets the browser flush cookies, so the panel login is kept for next time.
